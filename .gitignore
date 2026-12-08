@@ -5,6 +5,7 @@ __pycache__/
 venv/
 .env
 output/
+dist/
 !output/.gitkeep
 *.egg-info/
 .pytest_cache/

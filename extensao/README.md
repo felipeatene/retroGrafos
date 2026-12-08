@@ -12,6 +12,8 @@ O JSON usa a estrutura `value[].fields` descrita abaixo. O campo opcional `Rotul
 
 Para validar localmente, execute `node --test extensao/tests/*.test.mjs` na raiz do repositório.
 
+Para empacotar o Lino, rode `node scripts/empacotar.mjs` com Node 24. Ele gera a pasta `dist/lino-<versão>/` e o ZIP correspondente. Carregue a pasta no Chrome para testar o card e a página Expandir.
+
 ## Problemas e mudanças no RetroGrafos
 
 Ao abrir um problema ou uma mudança no ServiceNow, o Lino oferece um atalho para o painel RetroGrafos. As instruções abaixo se referem a esse painel.
