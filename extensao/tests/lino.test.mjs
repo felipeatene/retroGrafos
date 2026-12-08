@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import {coletar, preferencias} from "../lino-api.mjs";
-import {agrupar} from "../lino-grafo.mjs";
+import {agrupar} from "../projecao.mjs";
 import {validarLista} from "../regras.mjs";
 
 const fonte = nome => readFileSync(new URL("../../servicenow/" + nome + ".js", import.meta.url), "utf8");
@@ -16,8 +16,11 @@ const analista = id(3);
 const paciente = id(4);
 
 function ambiente({configurado = true} = {}) {
-  const dados = {label: new Map(), label_entry: new Map(), incident: new Map(), sys_user: new Map()};
-  const nega = {grupo: false, gravacao: false, incidente: new Set(), campo: new Set(), exclusao: new Set()};
+  const dados = {label: new Map(), label_entry: new Map(), incident: new Map(),
+    sys_user: new Map(), sys_user_group: new Map(), cmdb_ci: new Map()};
+  const nega = {grupo: false, gravacao: false, incidente: new Set(), campo: new Set(), exclusao: new Set(),
+    referencia: new Set()};
+  const referencias = {caller_id: "sys_user", assignment_group: "sys_user_group", cmdb_ci: "cmdb_ci"};
   let corrida;
   let usuarioAtual = analista;
   class GlideRecordSecure {
@@ -26,15 +29,19 @@ function ambiente({configurado = true} = {}) {
     get(id) { this.linha = dados[this.tabela].get(id); return Boolean(this.linha); }
     getValue(campo) { return this.linha[campo] ?? ""; }
     getUniqueValue() { return this.linha.sys_id; }
-    canRead() { return this.tabela !== "incident" || !nega.incidente.has(this.linha.sys_id); }
+    canRead() {
+      return !nega.referencia.has(this.linha.sys_id) && (this.tabela !== "incident" || !nega.incidente.has(this.linha.sys_id));
+    }
     canWrite() { return this.canRead(); }
     canCreate() { return !nega.gravacao; }
     canDelete() { return !nega.exclusao.has(this.linha.sys_id); }
     isValidField(campo) { return Object.hasOwn(this.linha, campo); }
     getElement(campo) {
-      return {canRead: () => !nega.campo.has(campo), canCreate: () => !nega.campo.has(campo),
-        getED: () => ({getInternalType: () => campo === "caller_id" ? "reference" : "string"}),
-        getReferenceTable: () => "sys_user", getDisplayValue: () => this.getValue(campo)};
+      return {canRead: () => !nega.campo.has(campo) && !nega.campo.has(this.tabela + "." + campo),
+        canCreate: () => !nega.campo.has(campo),
+        getED: () => ({getInternalType: () => this.tabela === "incident" && referencias[campo] ? "reference" : "string"}),
+        getReferenceTable: () => referencias[campo],
+        getDisplayValue: () => this.linha._exibicao?.[campo] ?? this.getValue(campo)};
     }
     setNewGuidValue(id) { this.linha.sys_id = id; }
     setValue(campo, valor) { this.linha[campo] = valor; }
@@ -64,6 +71,7 @@ function ambiente({configurado = true} = {}) {
   const global = vm.createContext({
     gs: {getProperty: (nome, padrao) => ({"lino.group_id": configurado ? grupo : "",
       "lino.tag_owner_id": configurado ? owner : "", "glide.sys.default.tz": "America/Sao_Paulo"})[nome] ?? padrao,
+    getDisplayColumn: () => "name",
     getUserID: () => usuarioAtual, getUserName: () => usuarioAtual ? "analista" : "guest",
     getUser: () => ({isMemberOf: () => !nega.grupo}), error: () => assert.fail("Erro inesperado no endpoint")},
     GlideRecordSecure,
@@ -118,7 +126,43 @@ test("classifica metadados, data no fuso da instância e texto, respeitando ACL 
   assert.ok([...a.dados.label.values()].every(tag => tag.group_list === grupo &&
     tag.owner === owner && tag.viewable_by === "groups and users" && tag.global === "false"));
   a.nega.campo.add("caller_id");
-  assert.ok(!a.chamar("grafo").dados.itens.some(item => item.tag.valor === "Ana de Souza"));
+  const grafo = a.chamar("grafo").dados.itens;
+  assert.ok(!grafo.some(item => item.tag.valor === "Ana de Souza"));
+  const estoque = grafo.find(item => item.tag.valor === "Estóque");
+  assert.equal(estoque.incidente.campos.grupo, "");
+  assert.equal(estoque.incidente.campos.prioridade, "");
+  assert.equal(estoque.incidente.abertoEm, "2026-10-22 02:00:00");
+});
+
+test("grafo devolve os campos do incidente e omite o que a ACL esconde", () => {
+  const a = ambiente();
+  const grupoResolucao = id(51);
+  const ic = id(52);
+  a.dados.sys_user_group.set(grupoResolucao, {sys_id: grupoResolucao, name: "Service Desk", number: "GRP123"});
+  a.dados.cmdb_ci.set(ic, {sys_id: ic, name: "Roteador-01", number: "CI123"});
+  a.incidente(11, {u_system_name: "Estoque", short_description: "Queda do enlace",
+    assignment_group: grupoResolucao, priority: "2", state: "2", category: "network", cmdb_ci: ic,
+    opened_at: "2026-11-01 15:04:00", _exibicao: {priority: "2 - Alta", state: "Em andamento", category: "Rede",
+      opened_at: "01/11/2026 12:04:00"}});
+  a.nega.campo.add("priority");
+  assert.equal(a.chamar("classificar", {corpo: {ids: [id(11)], regras: [], ignorados: []}}).status, 200);
+  const item = a.chamar("grafo").dados.itens[0];
+  assert.deepEqual(item.incidente.campos, {
+    grupo: "Service Desk", prioridade: "", estado: "Em andamento", categoria: "Rede", ic: "Roteador-01",
+  });
+  assert.equal(item.incidente.abertoEm, "2026-11-01 15:04:00");
+  assert.equal(item.incidente.abertoEmExibicao, "01/11/2026 12:04:00");
+  assert.equal(item.incidente.prioridadeCodigo, "");
+
+  a.nega.campo.delete("priority");
+  a.nega.campo.add("opened_at");
+  a.nega.campo.add("sys_user_group.name");
+  a.nega.referencia.add(ic);
+  const restrito = a.chamar("grafo").dados.itens[0].incidente;
+  assert.deepEqual(restrito.campos, {grupo: "", prioridade: "2 - Alta", estado: "Em andamento", categoria: "Rede", ic: ""});
+  assert.equal(restrito.prioridadeCodigo, "2");
+  assert.equal(restrito.abertoEm, "");
+  assert.equal(restrito.abertoEmExibicao, "");
 });
 
 test("autoriza antes de operar, valida identidade, repete sem duplicar e preserva vínculo manual", () => {

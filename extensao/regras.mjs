@@ -19,9 +19,9 @@ export const PADRAO = "https://dev217534.service-now.com";
 
 export function origemHttps(valor) {
   const url = new URL(valor);
-  if (url.protocol !== "https:" || url.username || url.password ||
+  if (url.protocol !== "https:" || !url.hostname.endsWith(".service-now.com") || url.username || url.password ||
       url.pathname !== "/" || url.search || url.hash) {
-    throw new Error("Informe apenas a origem HTTPS da instância.");
+    throw new Error("Informe apenas a origem HTTPS da instância em *.service-now.com.");
   }
   return url.origin;
 }
