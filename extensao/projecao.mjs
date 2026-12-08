@@ -27,6 +27,7 @@ export const CAMPOS_COR = [
 ];
 
 export const LIMITE_NOS = 1500;
+export const SEM_DATA = Number.NEGATIVE_INFINITY;
 export const PALETA = ["#7dde21", "#8fb8c9", "#d4b483", "#c98b9a", "#b7a6d9", "#9dbe8c", "#d2c07a", "#7fbfb0", "#c4b49a", "#89a67a"];
 export const COR_NEUTRA = "#b9d5c9";
 export const COR_LINHA = "#374739";
@@ -42,7 +43,8 @@ const normalizar = texto => String(texto ?? "").normalize("NFD").replace(/\p{M}/
 
 export function filtrarVinculos(vinculos, busca = "", tipo = "") {
   const termo = normalizar(busca);
-  return vinculos.filter(vinculo => (!tipo || vinculo.tag?.tipo === tipo) && normalizar(vinculo.tag?.valor).includes(termo));
+  return vinculos.filter(vinculo => vinculo?.tag?.id && vinculo.incidente?.id
+    && (!tipo || vinculo.tag.tipo === tipo) && normalizar(vinculo.tag.valor).includes(termo));
 }
 
 export function agrupar(vinculos, busca = "", tipo = "") {
@@ -99,7 +101,8 @@ export function numeroPrioridade(texto) {
 export function instanteAberto(abertoEm) {
   if (!abertoEm) return null;
   const texto = String(abertoEm).trim();
-  const iso = /[zZ]|[+-]\d{2}:\d{2}$/.test(texto) || texto.endsWith("Z") ? texto : texto.includes("T") ? texto + "Z" : texto.replace(" ", "T") + "Z";
+  if (!texto) return null;
+  const iso = /(?:Z|[+-]\d{2}:\d{2})$/i.test(texto) ? texto : texto.replace(" ", "T") + "Z";
   const valor = Date.parse(iso);
   return Number.isFinite(valor) ? valor : null;
 }
@@ -109,9 +112,12 @@ function anel(i, total, raio) {
   return {x: Math.cos(angulo) * raio, y: Math.sin(angulo) * raio};
 }
 
+function valorCampo(incidente, camada) {
+  return String(incidente?.campos?.[camada] ?? "").trim();
+}
+
 export function rotuloCampo(incidente, camada) {
-  const bruto = String(incidente?.campos?.[camada] ?? "").trim();
-  return bruto || VAZIO[camada];
+  return valorCampo(incidente, camada) || VAZIO[camada];
 }
 
 function legendaCategoria(itens) {
@@ -120,7 +126,8 @@ function legendaCategoria(itens) {
 
 function pintar(nos, cor, agora) {
   if (cor === "tipo") {
-    const tipos = Object.keys(TIPOS_LINO).filter(tipo => nos.some(no => no.tipo === tipo));
+    const presentes = new Set(nos.map(no => no.tipo));
+    const tipos = Object.keys(TIPOS_LINO).filter(tipo => presentes.has(tipo));
     const mapa = new Map(tipos.map((tipo, i) => [tipo, PALETA[i % PALETA.length]]));
     for (const no of nos) no.cor = no.camada === "tag" ? mapa.get(no.tipo) || COR_NEUTRA : COR_NEUTRA;
     const itens = tipos.map(tipo => ({rotulo: TIPOS_LINO[tipo], cor: mapa.get(tipo)}));
@@ -135,7 +142,9 @@ function pintar(nos, cor, agora) {
       if (medida === "volume") valor = no.grau;
       else if (medida === "prioridade" && no.prioridade) {
         valor = numeroPrioridade(no.prioridadeCodigo || no.prioridade);
-      } else if (medida === "idade" && no.camada === "incidente" && no.quando != null) valor = Math.max(0, agora - no.quando);
+      } else if (medida === "idade" && no.camada === "incidente" && no.quando != null && Number.isFinite(agora)) {
+        valor = Math.max(0, agora - no.quando);
+      }
       bruto.set(no.id, valor);
     }
     const valores = [...bruto.values()];
@@ -154,15 +163,19 @@ function pintar(nos, cor, agora) {
       ate: unico ? COR_VERDE : prioridade ? COR_LINHA : COR_AMBAR,
       min: escala.min, max: escala.max, quenteNoMinimo: prioridade};
   }
+  const valorDaCor = no => {
+    if (no.camada === cor) return no.ausente ? null : no.rotulo;
+    return no.ausentes?.has(cor) ? null : no[cor];
+  };
   const valores = new Set();
   for (const no of nos) {
-    const valor = cor === no.camada ? no.rotulo : no[cor];
-    if (valor && valor !== VAZIO[cor]) valores.add(valor);
+    const valor = valorDaCor(no);
+    if (valor) valores.add(valor);
   }
   const mapa = new Map([...valores].map((valor, i) => [valor, PALETA[i % PALETA.length]]));
   let semValor = false;
   for (const no of nos) {
-    const valor = cor === no.camada ? no.rotulo : no[cor];
+    const valor = valorDaCor(no);
     no.cor = mapa.get(valor) || COR_NEUTRA;
     if (!mapa.has(valor)) semValor = true;
   }
@@ -181,11 +194,12 @@ export function projetar(vinculos, mapa = {}) {
   const modo = mapa.arestas === "juntos" || !vertices.includes("incidente") ? "juntos" : "pertence";
   const cor = mapa.cor || "tipo";
   const ancora = mapa.ancora && vertices.includes(mapa.ancora) ? mapa.ancora : null;
-  const agora = Number.isFinite(mapa.agora) ? mapa.agora : Date.now();
+  const agora = mapa.agora;
   const lista = filtrarVinculos(vinculos, mapa.busca || "", mapa.tipo || "");
   const nos = new Map();
   const pesos = new Map();
   const nascer = new Map();
+  const registrosPorNo = new Map();
 
   function no(id, campos) {
     if (!nos.has(id)) nos.set(id, {id, grau: 0, fixo: false, ancora: false, aparecerEm: null, semData: false,
@@ -194,8 +208,10 @@ export function projetar(vinculos, mapa = {}) {
   }
   function ligar(origem, destino) {
     if (!origem || !destino || origem === destino) return;
-    const chave = origem < destino ? origem + "\0" + destino : destino + "\0" + origem;
-    pesos.set(chave, (pesos.get(chave) || 0) + 1);
+    const [de, para] = origem < destino ? [origem, destino] : [destino, origem];
+    if (!pesos.has(de)) pesos.set(de, new Map());
+    const destinos = pesos.get(de);
+    destinos.set(para, (destinos.get(para) || 0) + 1);
   }
   function cedo(id, tempo) {
     if (tempo == null) return;
@@ -214,38 +230,50 @@ export function projetar(vinculos, mapa = {}) {
 
   for (const grupo of porIncidente.values()) {
     const presentes = [];
+    const abertura = grupo.quando ?? SEM_DATA;
+    const incidencia = {registro: grupo.incidente, abertura};
+    let incidenteId;
     if (vertices.includes("incidente")) {
       const id = "inc:" + grupo.incidente.id;
+      incidenteId = id;
       no(id, {camada: "incidente", rotulo: grupo.incidente.numero || "Incidente", abrir: "incidente",
         incidenteId: grupo.incidente.id, quando: grupo.quando, semData: grupo.quando == null,
         prioridadeCodigo: grupo.incidente.prioridadeCodigo,
+        ausentes: new Set(CAMPOS.filter(campo => !valorCampo(grupo.incidente, campo))),
         prioridade: rotuloCampo(grupo.incidente, "prioridade"),
         grupo: rotuloCampo(grupo.incidente, "grupo"), estado: rotuloCampo(grupo.incidente, "estado"),
         categoria: rotuloCampo(grupo.incidente, "categoria"), ic: rotuloCampo(grupo.incidente, "ic")});
       presentes.push(id);
-      cedo(id, grupo.quando ?? 0);
+      cedo(id, abertura);
     }
     if (vertices.includes("tag")) {
       for (const tag of grupo.tags) {
         const id = "tag:" + tag.id;
         no(id, {camada: "tag", rotulo: tag.valor, abrir: "tag", tagId: tag.id, tipo: tag.tipo});
         presentes.push(id);
-        cedo(id, grupo.quando ?? 0);
+        cedo(id, abertura);
       }
     }
     for (const campo of CAMPOS) {
       if (!vertices.includes(campo)) continue;
-      const rotulo = rotuloCampo(grupo.incidente, campo);
-      const id = campo + ":" + rotulo;
-      no(id, {camada: campo, rotulo, [campo]: rotulo, prioridade: campo === "prioridade" ? rotulo : "",
+      const bruto = valorCampo(grupo.incidente, campo);
+      const rotulo = bruto || VAZIO[campo];
+      const id = bruto ? campo + ":" + bruto : "ausente:" + campo;
+      no(id, {camada: campo, rotulo, [campo]: rotulo, ausente: !bruto, prioridade: campo === "prioridade" ? rotulo : "",
         prioridadeCodigo: campo === "prioridade" ? grupo.incidente.prioridadeCodigo : ""});
       presentes.push(id);
-      cedo(id, grupo.quando ?? 0);
+      cedo(id, abertura);
     }
     const unicos = [...new Set(presentes)];
+    for (const id of unicos) {
+      if (!registrosPorNo.has(id)) registrosPorNo.set(id, []);
+      registrosPorNo.get(id).push(incidencia);
+    }
+    if (incidenteId && ancora) {
+      nos.get(incidenteId).ancoraId = unicos.find(id => nos.get(id).camada === ancora);
+    }
     if (modo === "pertence") {
-      const centro = unicos.find(id => id.startsWith("inc:"));
-      if (centro) for (const id of unicos) ligar(centro, id);
+      if (incidenteId) for (const id of unicos) ligar(incidenteId, id);
     } else {
       const valores = unicos.filter(id => !id.startsWith("inc:"));
       for (let i = 0; i < valores.length; i++) {
@@ -254,10 +282,10 @@ export function projetar(vinculos, mapa = {}) {
     }
   }
 
-  let arestas = [...pesos].map(([chave, peso]) => {
-    const [origem, destino] = chave.split("\0");
-    return {origem, destino, peso};
-  });
+  let arestas = [];
+  for (const [origem, destinos] of pesos) {
+    for (const [destino, peso] of destinos) arestas.push({origem, destino, peso});
+  }
   for (const aresta of arestas) {
     nos.get(aresta.origem).grau += aresta.peso;
     nos.get(aresta.destino).grau += aresta.peso;
@@ -267,7 +295,8 @@ export function projetar(vinculos, mapa = {}) {
   const total = listaNos.length;
   let aviso = "";
   if (listaNos.length > LIMITE_NOS) {
-    const mantidos = new Set([...listaNos].sort((a, b) => Number(b.camada === ancora) - Number(a.camada === ancora) || b.grau - a.grau)
+    const mantidos = new Set([...listaNos].sort((a, b) =>
+      Number(b.camada === ancora) - Number(a.camada === ancora) || b.grau - a.grau || a.id.localeCompare(b.id))
       .slice(0, LIMITE_NOS).map(item => item.id));
     listaNos = listaNos.filter(item => mantidos.has(item.id));
     arestas = arestas.filter(aresta => mantidos.has(aresta.origem) && mantidos.has(aresta.destino));
@@ -281,8 +310,9 @@ export function projetar(vinculos, mapa = {}) {
 
   const ancoras = listaNos.filter(item => item.camada === ancora);
   const livres = listaNos.filter(item => item.camada !== ancora);
+  const raioAnel = Math.max(240, ancoras.length * 18 / (2 * Math.PI));
   ancoras.forEach((item, i) => {
-    const ponto = anel(i, ancoras.length, 240);
+    const ponto = anel(i, ancoras.length, raioAnel);
     item.x = ponto.x;
     item.y = ponto.y;
     item.fixo = true;
@@ -294,10 +324,33 @@ export function projetar(vinculos, mapa = {}) {
     item.x = ponto.x;
     item.y = ponto.y;
     item.aparecerEm = item.camada === "incidente"
-      ? (item.quando ?? 0)
-      : (nascer.get(item.id) ?? 0);
+      ? (item.quando ?? SEM_DATA)
+      : (nascer.get(item.id) ?? SEM_DATA);
   });
 
   const legenda = pintar(listaNos, cor, agora);
-  return {tags: agruparFiltrados(lista), nos: listaNos, arestas, legenda, aviso, total};
+  return {tags: agruparFiltrados(lista), nos: listaNos, arestas, legenda, aviso, total, registrosPorNo};
+}
+
+export function marcosTempo(grafo) {
+  return [...new Set(grafo.nos.map(no => no.aparecerEm).filter(tempo => tempo != null))].sort((a, b) => a - b);
+}
+
+export function recortarTempo(grafo, limite) {
+  const nos = grafo.nos.filter(no => no.aparecerEm == null || no.aparecerEm <= limite)
+    .map(no => ({...no, grau: 0}));
+  const ativos = new Map(nos.map(no => [no.id, no]));
+  const arestas = grafo.arestas.filter(aresta => {
+    const origem = ativos.get(aresta.origem), destino = ativos.get(aresta.destino);
+    if (!origem || !destino) return false;
+    origem.grau += aresta.peso;
+    destino.grau += aresta.peso;
+    return true;
+  });
+  return {...grafo, nos, arestas, limite};
+}
+
+export function registrosDoNo(grafo, id) {
+  const registros = grafo.registrosPorNo.get(id) || [];
+  return registros.filter(item => grafo.limite == null || item.abertura <= grafo.limite).map(item => item.registro);
 }

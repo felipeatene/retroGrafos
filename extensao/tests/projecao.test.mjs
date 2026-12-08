@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {CAMADAS, COR_AMBAR, COR_LINHA, COR_NEUTRA, COR_VERDE, LIMITE_NOS, corCalor, escalaCalor, projetar} from "../projecao.mjs";
+import * as projecao from "../projecao.mjs";
 
 const tag = (id, valor, tipo = "sistema") => ({id, valor, tipo});
 const vinculo = (incidente, etiqueta, extra = {}) => ({
@@ -46,11 +47,40 @@ test("coocorrência acumula o peso e valores vazios caem na âncora Sem grupo", 
   const juntos = projetar(dados, {vertices: ["tag"], arestas: "juntos"});
   assert.equal(juntos.arestas[0].peso, 2);
   const ancorado = projetar(dados, {vertices: ["incidente", "grupo"], arestas: "pertence", ancora: "grupo"});
-  const sem = ancorado.nos.find(no => no.id === "grupo:Sem grupo");
+  const sem = ancorado.nos.find(no => no.camada === "grupo" && no.rotulo === "Sem grupo");
   assert.equal(sem.fixo, true);
   assert.equal(sem.aparecerEm, null);
-  assert.ok(ancorado.arestas.some(aresta => aresta.origem === "grupo:Sem grupo" || aresta.destino === "grupo:Sem grupo"));
+  assert.ok(ancorado.arestas.some(aresta => aresta.origem === sem.id || aresta.destino === sem.id));
   assert.ok(ancorado.nos.filter(no => no.ancora).every(no => Math.abs(Math.hypot(no.x, no.y) - 240) < 0.01));
+});
+
+test("todas as camadas selecionadas aparecem nos dois mapeamentos de arestas", () => {
+  const dados = [vinculo({id: "a", campos: {grupo: "N2", prioridade: "1 - Crítica",
+    estado: "Novo", categoria: "Rede", ic: "Roteador"}}, tag("ponto", "Bate-Ponto"))];
+  for (let escolha = 1; escolha < 2 ** CAMADAS.length; escolha++) {
+    const vertices = CAMADAS.filter((_, i) => escolha & (1 << i)).map(camada => camada.id);
+    const temIncidente = vertices.includes("incidente");
+    const valores = vertices.length - Number(temIncidente);
+    for (const arestas of ["pertence", "juntos"]) {
+      const grafo = projetar(dados, {vertices, arestas});
+      assert.deepEqual(grafo.nos.map(no => no.camada).sort(), [...vertices].sort());
+      const pertence = temIncidente && arestas === "pertence";
+      assert.equal(grafo.arestas.length, pertence ? valores : Math.max(0, valores * (valores - 1) / 2));
+      assert.ok(grafo.arestas.every(({origem, destino}) => [origem, destino].includes("inc:a") === pertence));
+    }
+  }
+});
+
+test("um grupo chamado Sem grupo continua distinto de um valor ausente", () => {
+  const dados = [
+    vinculo({id: "a", campos: {grupo: "Sem grupo"}}, tag("ponto", "Bate-Ponto")),
+    vinculo({id: "b"}, tag("ponto", "Bate-Ponto")),
+  ];
+  const grafo = projetar(dados, {vertices: ["incidente", "grupo"], ancora: "grupo", cor: "grupo"});
+  const grupos = grafo.nos.filter(no => no.camada === "grupo");
+  assert.equal(grupos.length, 2);
+  assert.equal(grupos.filter(no => no.ausente).length, 1);
+  assert.equal(grafo.arestas.length, 2);
 });
 
 test("cor categórica, calor e valores vazios", () => {
@@ -109,7 +139,27 @@ test("a ordem temporal coloca chamados sem data na frente", () => {
   assert.equal(ordem[0].rotulo, "INC1");
   assert.ok(ordem[1].aparecerEm < ordem[2].aparecerEm);
   const tagA = proj.nos.find(no => no.id === "tag:t1");
-  assert.equal(tagA.aparecerEm, 0);
+  assert.equal(tagA.aparecerEm, projecao.SEM_DATA);
+});
+
+test("recuar na linha do tempo retira nós, arestas e chamados dos detalhes", () => {
+  const ponto = tag("t1", "Bate-Ponto");
+  const dados = [
+    vinculo({id: "a", campos: {grupo: "N2"}, abertoEm: "2025-02-01 12:00:00"}, ponto),
+    vinculo({id: "b", campos: {grupo: "N2"}, abertoEm: "2026-02-01 12:00:00"}, ponto),
+    vinculo({id: "c", campos: {grupo: "N2"}}, ponto),
+  ];
+  const base = projetar(dados, {vertices: ["incidente", "tag", "grupo"], ancora: "grupo"});
+  const marcos = projecao.marcosTempo(base);
+  assert.deepEqual(marcos, [projecao.SEM_DATA, Date.UTC(2025, 1, 1, 12), Date.UTC(2026, 1, 1, 12)]);
+  const meio = projecao.recortarTempo(base, marcos[1]);
+  assert.deepEqual(meio.nos.filter(no => no.camada === "incidente").map(no => no.id), ["inc:a", "inc:c"]);
+  assert.equal(meio.arestas.length, 4);
+  assert.deepEqual(projecao.registrosDoNo(meio, "tag:t1").map(inc => inc.id), ["a", "c"]);
+  const inicio = projecao.recortarTempo(base, marcos[0]);
+  assert.equal(inicio.arestas.length, 2);
+  assert.deepEqual(projecao.registrosDoNo(inicio, "tag:t1").map(inc => inc.id), ["c"]);
+  assert.equal(inicio.nos.find(no => no.id === "inc:c").ancoraId, inicio.nos.find(no => no.ancora).id);
 });
 
 test("calor lê o código de prioridade mesmo quando o rótulo é traduzido sem numeração", () => {
@@ -147,4 +197,15 @@ test("o teto de nós avisa e preserva as âncoras", () => {
   assert.equal(proj.nos.length, LIMITE_NOS);
   assert.match(proj.aviso, new RegExp(LIMITE_NOS + " de " + (LIMITE_NOS * 2 + 1)));
   assert.ok(proj.nos.some(no => no.id === "grupo:Núcleo" && no.fixo));
+});
+
+test("exibe até 1.500 nós e avisa assim que o filtro chega a 1.501", () => {
+  const emComum = tag("ponto", "Bate-Ponto");
+  const dados = Array.from({length: 1500}, (_, i) => vinculo({id: String(i)}, emComum));
+  const noLimite = projetar(dados.slice(0, 1499));
+  assert.equal(noLimite.nos.length, 1500);
+  assert.equal(noLimite.aviso, "");
+  const excedente = projetar(dados);
+  assert.equal(excedente.nos.length, 1500);
+  assert.match(excedente.aviso, /1500 de 1501 nós/);
 });

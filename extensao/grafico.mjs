@@ -1,13 +1,22 @@
 import {criarGrafoVivo} from "./grafo-vivo.mjs";
-import {CAMADAS, CAMPOS_COR, TIPOS_LINO, colorir, projetar, rotuloCampo} from "./projecao.mjs";
+import {CAMADAS, CAMPOS_COR, TIPOS_LINO, SEM_DATA, colorir, instanteAberto,
+  marcosTempo, projetar, recortarTempo, registrosDoNo} from "./projecao.mjs";
 import {registroURL} from "./lote.mjs";
 import {FORCAS_PADRAO} from "./simulacao.mjs";
 
 const el = id => document.getElementById(id);
 const armazenamento = "lino:grafo:fisica";
 const chave = "lino:grafico:" + location.hash.slice(1);
+const dataUtc = new Intl.DateTimeFormat("pt-BR", {dateStyle: "short", timeStyle: "short", timeZone: "UTC"});
+const compararRotulos = new Intl.Collator("pt-BR").compare;
+const linhasLista = new Map();
 let grafico;
-let proj = {nos: [], arestas: [], legenda: {tipo: "nenhuma", itens: []}};
+let proj;
+let visao;
+let tempos = [];
+let selecao = null;
+let ancoraPreferida = "grupo";
+let vistaEstatica = null;
 let reproducao = 0;
 let coube = false;
 
@@ -15,10 +24,9 @@ const vivo = criarGrafoVivo(el("grafo"), {
   aoSelecionar: mostrarNo,
   aoAbrir(no) {
     if (no.abrir === "incidente" && grafico) {
-      const registro = grafico.dados.find(item => item.incidente.id === no.incidenteId)?.incidente;
+      const registro = registrosDoNo(visao, no.id)[0];
       if (registro) chrome.tabs.create({url: registroURL(grafico.origem, registro.tabela || "incident", registro.id)});
     }
-    mostrarNo(no);
   },
 });
 
@@ -38,23 +46,33 @@ function fisica() {
 }
 
 function aplicarFisica(valores, persistir) {
-  for (const [nome, valor] of Object.entries(valores)) {
-    const input = document.querySelector(`#fisica input[name="${nome}"]`);
-    if (input) input.value = valor;
+  for (const input of el("fisica").querySelectorAll("input")) {
+    const valor = valores[input.name];
+    input.value = Number.isFinite(valor) ? valor : FORCAS_PADRAO[input.name];
   }
-  if (persistir) localStorage.setItem(armazenamento, JSON.stringify(fisica()));
-  vivo.ajustarForcas(fisica());
+  const forcas = fisica();
+  vivo.ajustarForcas(forcas);
+  if (persistir) {
+    try { localStorage.setItem(armazenamento, JSON.stringify(forcas)); }
+    catch { /* Os controles ainda funcionam quando o navegador bloqueia preferências locais. */ }
+  }
 }
 
 function mapa() {
   const camadas = vertices();
+  const temporal = el("linha").checked;
+  el("vertices-nota").hidden = camadas.length !== 1 || temporal;
+  for (const input of el("vertices").querySelectorAll("input")) input.disabled = camadas.length === 1 && input.checked;
   const pertence = document.querySelector('input[value="pertence"]');
   const temIncidente = camadas.includes("incidente");
   pertence.disabled = !temIncidente;
   el("arestas-nota").hidden = temIncidente;
   if (!temIncidente && pertence.checked) document.querySelector('input[value="juntos"]').checked = true;
-  const ancora = el("ancora").value;
-  if (ancora && !camadas.includes(ancora)) el("ancora").value = "";
+  const disponiveis = CAMADAS.filter(camada => camada.id !== "incidente" && camadas.includes(camada.id));
+  const nenhuma = opcao("", "Nenhuma");
+  nenhuma.disabled = temporal;
+  el("ancora").replaceChildren(nenhuma, ...disponiveis.map(camada => opcao(camada.id, camada.nome)));
+  el("ancora").value = disponiveis.some(camada => camada.id === ancoraPreferida) ? ancoraPreferida : "";
   return {vertices: camadas, arestas: document.querySelector('input[name="arestas"]:checked').value,
     cor: el("cor").value, ancora: el("ancora").value || null, busca: el("busca").value, tipo: el("tipo").value, agora: Date.now()};
 }
@@ -93,13 +111,8 @@ function pintarLegenda(legenda) {
   }
 }
 
-function marcos() {
-  return [...new Set(proj.nos.map(no => no.aparecerEm).filter(tempo => tempo != null))].sort((a, b) => a - b);
-}
-
 function rotuloTempo(tempo) {
-  if (tempo === 0 && proj.nos.some(no => no.semData)) return "Sem data de abertura";
-  return new Intl.DateTimeFormat("pt-BR", {dateStyle: "short", timeStyle: "short", timeZone: "UTC"}).format(tempo);
+  return tempo === SEM_DATA ? "Sem data de abertura" : dataUtc.format(tempo) + " UTC";
 }
 
 function pausar() {
@@ -109,33 +122,33 @@ function pausar() {
   el("play").setAttribute("aria-pressed", "false");
 }
 
-function aplicarTempo(reposicionar) {
-  if (!el("linha").checked) {
-    vivo.revelarAte(null);
-    el("data-corrente").textContent = "";
-    return;
-  }
-  const tempos = marcos();
-  el("regua").max = String(Math.max(0, tempos.length - 1));
-  const indice = Math.min(Number(el("regua").value) || 0, Math.max(0, tempos.length - 1));
-  el("regua").value = String(indice);
-  const tempo = tempos[indice] ?? 0;
-  vivo.revelarAte(tempo, {reposicionar});
-  el("data-corrente").textContent = tempos.length ? rotuloTempo(tempo) : "Sem datas de abertura";
+function tempoSelecionado() {
+  const regua = el("regua");
+  const temporal = el("linha").checked;
+  const maximo = Math.max(0, tempos.length - 1);
+  regua.disabled = !temporal || !tempos.length;
+  regua.max = String(maximo);
+  const indice = Math.min(regua.valueAsNumber || 0, maximo);
+  regua.value = String(indice);
+  const data = !temporal ? "" : tempos.length ? rotuloTempo(tempos[indice]) : "Sem datas de abertura";
+  el("data-corrente").textContent = data;
+  regua.setAttribute("aria-valuetext", data);
+  return temporal ? tempos[indice] ?? SEM_DATA : null;
 }
 
 function mostrarNo(no) {
   if (!no || !grafico) return;
-  vivo.destacar(no.id);
-  el("detalhe").textContent = no.rotulo;
-  const registros = new Map();
-  for (const item of grafico.dados) {
-    const serve = no.camada === "tag" ? item.tag.id === no.tagId
-      : no.camada === "incidente" ? item.incidente.id === no.incidenteId
-      : rotuloCampo(item.incidente, no.camada) === no.rotulo;
-    if (serve) registros.set(item.incidente.id, item.incidente);
-  }
-  el("incidentes").replaceChildren(...[...registros.values()].map(registro => {
+  selecao = no.id;
+  pintarDetalhes();
+}
+
+function pintarDetalhes() {
+  const no = visao.nos.find(no => no.id === selecao);
+  selecao = no?.id || null;
+  vivo.destacar(selecao);
+  el("detalhe").textContent = no?.rotulo || "Selecione um nó";
+  const registros = no ? registrosDoNo(visao, no.id) : [];
+  el("incidentes").replaceChildren(...registros.map(registro => {
     const li = document.createElement("li");
     const link = document.createElement("a");
     link.textContent = [registro.numero, registro.titulo].filter(Boolean).join(" · ") || "Abrir chamado";
@@ -143,6 +156,13 @@ function mostrarNo(no) {
     link.target = "_blank";
     link.rel = "noopener";
     li.append(link);
+    if (visao.limite != null) {
+      const instante = instanteAberto(registro.abertoEm);
+      const abertura = document.createElement("small");
+      abertura.className = "nota";
+      abertura.textContent = instante == null ? "Sem data de abertura" : registro.abertoEmExibicao || rotuloTempo(instante);
+      li.append(abertura);
+    }
     return li;
   }));
 }
@@ -151,41 +171,104 @@ function pintarLista() {
   const camadas = vertices();
   const camada = camadas.includes("tag") ? "tag" : (camadas.find(id => id !== "incidente") || camadas[0]);
   el("lista-titulo").textContent = CAMADAS.find(item => item.id === camada)?.nome || "Nós";
-  const nos = proj.nos.filter(no => no.camada === camada).sort((a, b) => b.grau - a.grau || a.rotulo.localeCompare(b.rotulo, "pt-BR"));
-  el("tags").replaceChildren(...nos.map(no => {
-    const li = document.createElement("li");
-    const botao = document.createElement("button");
-    botao.type = "button";
-    botao.append(document.createTextNode(no.rotulo), Object.assign(document.createElement("small"), {textContent: String(no.grau)}));
-    botao.addEventListener("click", () => mostrarNo(no));
-    botao.addEventListener("focus", () => vivo.destacar(no.id));
-    botao.addEventListener("blur", () => vivo.destacar(null));
-    li.append(botao);
-    return li;
-  }));
+  const lista = el("tags");
+  const focado = lista.contains(document.activeElement) ? document.activeElement.dataset.no : null;
+  const nos = visao.nos.filter(no => no.camada === camada).sort((a, b) => b.grau - a.grau || compararRotulos(a.rotulo, b.rotulo));
+  const ativos = new Set(nos.map(no => no.id));
+  for (const [id, linha] of linhasLista) {
+    if (ativos.has(id)) continue;
+    linha.li.remove();
+    linhasLista.delete(id);
+  }
+  let cursor = lista.firstElementChild;
+  for (const no of nos) {
+    const linha = linhasLista.get(no.id) || criarLinha(no);
+    linha.no = no;
+    if (linha.rotulo.data !== no.rotulo) linha.rotulo.data = no.rotulo;
+    const grau = String(no.grau);
+    if (linha.grau.textContent !== grau) linha.grau.textContent = grau;
+    if (linha.li === cursor) cursor = cursor.nextElementSibling;
+    else lista.insertBefore(linha.li, cursor);
+  }
+  const novoFoco = linhasLista.get(focado)?.botao;
+  if (novoFoco && document.activeElement !== novoFoco) novoFoco.focus({preventScroll: true});
 }
 
-function renderizar({enquadrar = false} = {}) {
+function criarLinha(no) {
+  const li = document.createElement("li");
+  const botao = document.createElement("button");
+  const rotulo = document.createTextNode(no.rotulo);
+  const grau = document.createElement("small");
+  const linha = {li, botao, rotulo, grau, no};
+  botao.type = "button";
+  botao.dataset.no = no.id;
+  botao.append(rotulo, grau);
+  botao.addEventListener("click", () => mostrarNo(linha.no));
+  botao.addEventListener("focus", () => vivo.destacar(no.id));
+  botao.addEventListener("blur", () => vivo.destacar(selecao));
+  li.append(botao);
+  linhasLista.set(no.id, linha);
+  return linha;
+}
+
+function atualizarVisao({enquadrar = false} = {}) {
   if (!grafico) return;
-  proj = projetar(grafico.dados, mapa());
-  const incidentes = new Set(proj.nos.filter(no => no.camada === "incidente").map(no => no.incidenteId));
-  el("contagem").textContent = proj.nos.length + " nós · " + incidentes.size + " chamados" + (proj.aviso ? " · " + proj.aviso : "");
-  el("estado").textContent = proj.nos.length ? "" : "Nenhum nó corresponde ao mapeamento.";
-  pintarLegenda(proj.legenda);
-  vivo.definir(proj);
-  if ((enquadrar || !coube) && proj.nos.length) {
+  const tempo = tempoSelecionado();
+  const grafo = tempo == null ? proj : recortarTempo(proj, tempo);
+  visao = {...grafo, ...colorir(grafo.nos, el("cor").value, Date.now())};
+  const incidentes = new Set(visao.nos.filter(no => no.camada === "incidente").map(no => no.incidenteId));
+  if (!vertices().includes("incidente")) {
+    for (const no of visao.nos) for (const registro of registrosDoNo(visao, no.id)) incidentes.add(registro.id);
+  }
+  const aviso = tempo == null ? proj.aviso : proj.aviso && "Seleção completa limitada a 1.500 nós.";
+  el("contagem").textContent = visao.nos.length + " nós · " + incidentes.size + " chamados" + (aviso ? " · " + aviso : "");
+  el("estado").textContent = visao.nos.length ? "" : "Nenhum nó corresponde à vista atual.";
+  pintarLegenda(visao.legenda);
+  vivo.definir(visao, {nascerNaAncora: tempo != null});
+  if ((enquadrar || !coube) && visao.nos.length) {
     coube = true;
     requestAnimationFrame(() => vivo.enquadrar());
   }
-  aplicarTempo(false);
+  pintarDetalhes();
   pintarLista();
-  el("detalhe").textContent = "Selecione um nó";
-  el("incidentes").replaceChildren();
+}
+
+function renderizar(opcoes) {
+  if (!grafico) return;
+  proj = projetar(grafico.dados, mapa());
+  tempos = marcosTempo(proj);
+  atualizarVisao(opcoes);
+}
+
+function definirCamadas(camadas) {
+  for (const input of el("vertices").querySelectorAll("input")) input.checked = camadas.includes(input.value);
+}
+
+function alternarLinha() {
+  pausar();
+  const ativa = el("linha").checked;
+  if (ativa && !vistaEstatica) {
+    vistaEstatica = {camadas: vertices(), arestas: document.querySelector('input[name="arestas"]:checked').value,
+      ancora: ancoraPreferida};
+    ancoraPreferida = el("ancora").value || "grupo";
+    definirCamadas([...vistaEstatica.camadas, "incidente", "tag", ancoraPreferida]);
+    document.querySelector('input[value="pertence"]').checked = true;
+    el("regua").value = "0";
+  } else if (!ativa && vistaEstatica) {
+    definirCamadas(vistaEstatica.camadas);
+    ancoraPreferida = vistaEstatica.ancora;
+    document.querySelector('input[name="arestas"][value="' + vistaEstatica.arestas + '"]').checked = true;
+    vistaEstatica = null;
+  }
+  el("vertices").disabled = ativa;
+  el("arestas").disabled = ativa;
+  renderizar();
 }
 
 function expirar() {
   grafico = null;
   pausar();
+  vivo.destruir();
   el("conteudo").hidden = true;
   el("contagem").textContent = "";
   el("estado").textContent = "Este gráfico expirou. Gere a análise novamente.";
@@ -198,19 +281,12 @@ for (const camada of CAMADAS) {
   const input = document.createElement("input");
   input.type = "checkbox";
   input.value = camada.id;
-  input.checked = ["incidente", "tag", "grupo"].includes(camada.id);
-  input.addEventListener("change", () => {
-    if (!vertices().length) { input.checked = true; return; }
-    if (el("ancora").value === camada.id && !input.checked) el("ancora").value = "";
-    renderizar();
-  });
+  input.checked = ["incidente", "tag"].includes(camada.id);
+  input.addEventListener("change", () => renderizar());
   label.append(input, document.createTextNode(camada.nome));
-  el("vertices").append(label);
+  el("vertices").insertBefore(label, el("vertices-nota"));
 }
 for (const campo of CAMPOS_COR) el("cor").append(opcao(campo.id, campo.nome));
-el("ancora").append(opcao("", "Nenhuma"));
-for (const camada of CAMADAS) if (camada.id !== "incidente") el("ancora").append(opcao(camada.id, camada.nome));
-el("ancora").value = "grupo";
 for (const [tipo, nome] of Object.entries(TIPOS_LINO)) el("tipo").append(opcao(tipo, nome));
 for (const [nome, rotulo, min, max, passo] of [
   ["repulsao", "Repulsão", 40, 900, 10],
@@ -236,46 +312,45 @@ catch { aplicarFisica(FORCAS_PADRAO, false); }
 
 for (const input of document.querySelectorAll('input[name="arestas"]')) input.addEventListener("change", () => renderizar());
 el("cor").addEventListener("change", () => {
-  const cores = colorir(proj.nos, el("cor").value, Date.now());
-  proj = {...proj, ...cores};
+  if (!visao) return;
+  const cores = colorir(visao.nos, el("cor").value, Date.now());
+  visao = {...visao, ...cores};
   vivo.recolorir(cores.nos);
   pintarLegenda(cores.legenda);
 });
 el("ancora").addEventListener("change", () => {
-  const camada = el("ancora").value;
-  const caixa = camada && document.querySelector(`#vertices input[value="${camada}"]`);
-  if (caixa && !caixa.checked) caixa.checked = true;
+  ancoraPreferida = el("ancora").value;
   renderizar();
 });
 el("busca").addEventListener("input", () => renderizar());
 el("tipo").addEventListener("change", () => renderizar());
 el("restaurar").addEventListener("click", () => aplicarFisica(FORCAS_PADRAO, true));
 el("enquadrar").addEventListener("click", () => vivo.enquadrar());
-el("linha").addEventListener("change", () => {
-  pausar();
-  if (el("linha").checked) el("regua").value = "0";
-  aplicarTempo(el("linha").checked);
-});
-el("regua").addEventListener("input", () => { pausar(); aplicarTempo(false); });
-el("velocidade").addEventListener("input", () => { if (reproducao) { pausar(); el("play").click(); } });
-el("play").addEventListener("click", () => {
-  if (reproducao) { pausar(); return; }
-  el("linha").checked = true;
-  const tempos = marcos();
-  if (!tempos.length) return;
+el("linha").addEventListener("change", alternarLinha);
+el("regua").addEventListener("input", () => { pausar(); atualizarVisao(); });
+el("velocidade").addEventListener("input", () => { if (reproducao) { pausar(); reproduzir(); } });
+el("play").addEventListener("click", () => { if (reproducao) pausar(); else reproduzir(); });
+
+function reproduzir() {
+  if (!el("linha").checked) {
+    el("linha").checked = true;
+    alternarLinha();
+  }
+  if (tempos.length < 2) return;
   if (Number(el("regua").value) >= tempos.length - 1) {
     el("regua").value = "0";
-    aplicarTempo(true);
+    atualizarVisao();
   }
   el("play").textContent = "Pausar";
   el("play").setAttribute("aria-pressed", "true");
   reproducao = setInterval(() => {
     const proximo = Number(el("regua").value) + 1;
-    if (proximo > Number(el("regua").max)) { pausar(); return; }
+    if (proximo >= tempos.length) { pausar(); return; }
     el("regua").value = String(proximo);
-    aplicarTempo(false);
+    atualizarVisao();
+    if (proximo === tempos.length - 1) pausar();
   }, 1000 / Number(el("velocidade").value || 3));
-});
+}
 
 try {
   grafico = (await chrome.storage.session.get(chave))[chave];

@@ -39,14 +39,15 @@ const server = http.createServer((req,res) => {
         return [{result:{status:200,dados}}];
       }}};
   },{origin});
-  for (const width of [260,380,900]) {
+  for (const width of [260,380,442,900]) {
     const page=await context.newPage(); page.on('pageerror',e=>errors.push(e.message)); await page.setViewportSize({width,height:850});
     await page.goto(origin+'/painel.html'); await page.getByRole('button',{name:'Classificar e aplicar tags',exact:true}).waitFor();
     await page.screenshot({path:path.join(output,`painel-${width}.png`),fullPage:true});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'panel overflow');
     const classificar=page.getByRole('button',{name:'Classificar e aplicar tags',exact:true});
-    const grafo=page.getByRole('button',{name:'Grafo',exact:true});
-    const chamado=page.getByRole('button',{name:'Chamado',exact:true});
+    const navegacao=page.getByRole('navigation',{name:'Navegação do Lino'});
+    const grafo=navegacao.getByRole('button',{name:'Grafo',exact:true});
+    const chamado=navegacao.getByRole('button',{name:'Chamado',exact:true});
     const incidente=page.getByRole('checkbox',{name:/DEMO001/});
     assert(await classificar.isDisabled());
     await incidente.check();

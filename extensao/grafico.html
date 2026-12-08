@@ -21,8 +21,10 @@
     <p id="estado" role="status"></p>
     <div id="conteudo" class="palco" hidden>
       <aside class="mapeamento" aria-label="Mapeamento do grafo">
-        <fieldset id="vertices"><legend>Vértices</legend></fieldset>
-        <fieldset>
+        <fieldset id="vertices"><legend>Vértices</legend>
+          <p id="vertices-nota" class="nota" hidden>Mantenha ao menos uma camada selecionada.</p>
+        </fieldset>
+        <fieldset id="arestas">
           <legend>Arestas</legend>
           <label class="opcao"><input type="radio" name="arestas" value="pertence" checked> Pertence a</label>
           <label class="opcao"><input type="radio" name="arestas" value="juntos"> Aparecem juntos</label>
