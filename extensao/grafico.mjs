@@ -1,4 +1,5 @@
-import {agrupar, desenhar, TIPOS_LINO} from './lino-grafo.mjs';
+import {desenhar} from './lino-grafo.mjs';
+import {projetar, TIPOS_LINO} from './projecao.mjs';
 import {registroURL} from './lote.mjs';
 const el = id => document.getElementById(id);
 const chave = 'lino:grafico:' + location.hash.slice(1);
@@ -20,10 +21,11 @@ function abrirTag(tag) {
 }
 function renderizar() {
   if (!grafico) return;
-  const tags = agrupar(grafico.dados, el('busca').value, el('tipo').value);
+  const grafo = projetar(grafico.dados, {busca: el('busca').value, tipo: el('tipo').value});
+  const {tags} = grafo;
   el('contagem').textContent = `${tags.length} tags · ${new Set(tags.flatMap(t => [...t.incidentes.keys()])).size} chamados`;
   el('estado').textContent = tags.length ? '' : 'Nenhuma tag corresponde aos filtros.';
-  desenhar(el('grafo'), tags, abrirTag, abrirRegistro);
+  desenhar(el('grafo'), grafo, abrirTag, abrirRegistro);
   el('tags').replaceChildren(); el('incidentes').replaceChildren(); el('detalhe').textContent = 'Selecione uma tag';
   for (const tag of tags) {
     const li = document.createElement('li'), b = document.createElement('button'); b.textContent = `${tag.valor} · ${tag.incidentes.size}`;

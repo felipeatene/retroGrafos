@@ -1,6 +1,7 @@
 import {mensagensPainel} from "./mensagens-painel.mjs";
 import {chamar, coletar, preferencias} from "./lino-api.mjs";
-import {agrupar, desenhar, TIPOS_LINO} from "./lino-grafo.mjs";
+import {desenhar} from "./lino-grafo.mjs";
+import {agrupar, projetar, TIPOS_LINO} from "./projecao.mjs";
 import {CAMPOS, configuracao, origemHttps, validarLista} from "./regras.mjs";
 import {LIMITE, registroURL} from "./lote.mjs";
 
@@ -228,7 +229,8 @@ function abrirIncidente(incidente) {
 }
 
 function renderizarGrafo() {
-  const tags = agrupar(vinculos, el("busca").value, el("tipo").value);
+  const grafo = projetar(vinculos, {busca: el("busca").value, tipo: el("tipo").value});
+  const {tags} = grafo;
   el('expandir').disabled = !vinculos.length;
   const incidentes = new Set(tags.flatMap(tag => [...tag.incidentes.keys()]));
   el("grafo").hidden = tags.length === 0;
@@ -239,7 +241,7 @@ function renderizarGrafo() {
   el("grafo-contagem").textContent = tags.length ? tags.length + " tags · " + incidentes.size + " incidentes" : "";
   el("catalogo").hidden = !tags.length;
   el("mais-tags").hidden = tags.length <= limiteTags;
-  desenhar(el("grafo"), tags, abrirTag, abrirIncidente);
+  desenhar(el("grafo"), grafo, abrirTag, abrirIncidente);
   el("tags").replaceChildren(...tags.slice(0, limiteTags).map(tag => {
     const li = elemento("li");
     const botao = elemento("button");

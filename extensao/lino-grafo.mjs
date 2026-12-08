@@ -1,22 +1,4 @@
-export const TIPOS_LINO = {
-  sistema: "Sistema", modulo: "Módulo", servico: "Serviço", local: "Local",
-  pessoa: "Pessoa", equipe: "Equipe", data: "Data", dia: "Dia",
-  identificador: "Identificador", termo: "Termo",
-};
-
-const normalizar = texto => texto.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
 const NS = "http://www.w3.org/2000/svg";
-
-export function agrupar(vinculos, busca = "", tipo = "") {
-  const tags = new Map();
-  const termo = normalizar(busca);
-  for (const {tag, incidente, ...vinculo} of vinculos) {
-    if (tipo && tag.tipo !== tipo || !normalizar(tag.valor).includes(termo)) continue;
-    if (!tags.has(tag.id)) tags.set(tag.id, {...tag, incidentes: new Map()});
-    tags.get(tag.id).incidentes.set(incidente.id, {...incidente, idVinculo: vinculo.id, fontes: vinculo.fontes});
-  }
-  return [...tags.values()].sort((a, b) => b.incidentes.size - a.incidentes.size || a.valor.localeCompare(b.valor, "pt-BR"));
-}
 
 function figura(nome, atributos) {
   const node = document.createElementNS(NS, nome);
@@ -47,7 +29,7 @@ function elipse(i, total, raioX, raioY) {
   return {x: 270 + Math.cos(angulo) * raioX, y: 175 + Math.sin(angulo) * raioY};
 }
 
-export function desenhar(svg, tags, abrirTag, abrirIncidente) {
+export function desenhar(svg, {tags, arestas: ligacoes}, abrirTag, abrirIncidente) {
   const arestas = figura("g", {"aria-hidden": "true"});
   const vertices = figura("g", {});
   const visiveis = tags.slice(0, 8);
@@ -65,20 +47,21 @@ export function desenhar(svg, tags, abrirTag, abrirIncidente) {
   const pontos = new Map();
   [...incidentes.values()].forEach((incidente, i) => {
     const pos = elipse(i, incidentes.size, 209, 139);
-    pontos.set(incidente.id, pos);
+    pontos.set("inc:" + incidente.id, pos);
     vertices.append(no({...pos, raio: 7, classe: "no-incidente",
       dica: "Abrir incidente " + incidente.numero, abrir: () => abrirIncidente(incidente)}));
   });
   visiveis.forEach((tag, i) => {
     const pos = i === 0 ? {x: 270, y: 175} : elipse(i - 1, visiveis.length - 1, 136, 91);
-    for (const id of tag.incidentes.keys()) {
-      const destino = pontos.get(id);
-      if (destino) arestas.append(figura("path", {class: "aresta",
-        d: "M" + pos.x + " " + pos.y + " Q270 175 " + destino.x + " " + destino.y}));
-    }
+    pontos.set("tag:" + tag.id, pos);
     vertices.append(no({...pos, raio: Math.min(17, 10 + Math.sqrt(tag.incidentes.size)), classe: "no-tag",
       dica: tag.valor + ", " + tag.incidentes.size + " incidentes. Abrir detalhes.", rotulo: tag.valor,
       abrir: () => abrirTag(tag), duploClique: true}));
   });
+  for (const {origem, destino} of ligacoes) {
+    const a = pontos.get(origem), b = pontos.get(destino);
+    if (a && b) arestas.append(figura("path", {class: "aresta",
+      d: "M" + a.x + " " + a.y + " Q270 175 " + b.x + " " + b.y}));
+  }
   svg.replaceChildren(arestas, vertices);
 }
