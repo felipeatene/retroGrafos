@@ -100,6 +100,10 @@ async function testar() {
     await prepararServiceNow(contexto);
     for (const largura of [442, 900]) {
       const expandida = await abrirComFiltro(contexto, largura);
+      await expandida.locator("#tags").getByRole("button", {name: /Bate-Ponto/}).press("Enter");
+      await expandida.getByLabel("Cor", {exact: true}).selectOption("grupo");
+      assert.equal(await expandida.locator("#detalhe").innerText(), "Bate-Ponto", "a cor preserva o nó selecionado");
+      assert(await expandida.locator("#legenda").getByText("Suporte N2", {exact: true}).isVisible());
       await expandida.close();
     }
     console.log("MV3 grafo: filtro, teclado, expansão e larguras de 442/900 px.");

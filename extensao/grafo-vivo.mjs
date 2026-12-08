@@ -1,4 +1,5 @@
 import {FORCAS_PADRAO, criarEstado, passo} from "./simulacao.mjs";
+import {COR_NEUTRA} from "./projecao.mjs";
 
 const COR_ARESTA = "rgba(156, 205, 159, 0.38)";
 const COR_ANCORA = "#a8f769";
@@ -217,6 +218,12 @@ export function criarGrafoVivo(canvas, {aoAbrir, aoSelecionar} = {}) {
     destaqueId = id || null;
     pedirQuadro();
   }
+  function recolorir(nos) {
+    if (!estado) return;
+    const cores = new Map(nos.map(no => [no.id, no.cor]));
+    for (const no of estado.nos) if (cores.has(no.id)) no.cor = cores.get(no.id);
+    pedirQuadro();
+  }
   function revelarAte(tempo, {reposicionar = false} = {}) {
     const limite = tempo == null ? Infinity : tempo;
     const antes = revelado;
@@ -330,5 +337,5 @@ export function criarGrafoVivo(canvas, {aoAbrir, aoSelecionar} = {}) {
   canvas.style.cursor = "grab";
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pedirQuadro(); }, {signal: sinal});
 
-  return {definir, destacar, revelarAte, ajustarForcas, enquadrar, destruir};
+  return {definir, destacar, recolorir, revelarAte, ajustarForcas, enquadrar, destruir};
 }

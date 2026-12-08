@@ -92,8 +92,8 @@ export function escalaCalor(valores) {
 
 export function numeroPrioridade(texto) {
   if (!texto || texto === VAZIO.prioridade) return null;
-  const achado = String(texto).match(/\d+/);
-  return achado ? Number(achado[0]) : null;
+  const achado = String(texto).trim().match(/^(?:P\s*)?([1-9]\d*)\b/i);
+  return achado ? Number(achado[1]) : null;
 }
 
 export function instanteAberto(abertoEm) {
@@ -134,12 +134,12 @@ function pintar(nos, cor, agora) {
       let valor = null;
       if (medida === "volume") valor = no.grau;
       else if (medida === "prioridade" && no.prioridade) {
-        const numero = numeroPrioridade(no.prioridade);
-        valor = numero == null ? null : numero;
+        valor = numeroPrioridade(no.prioridadeCodigo || no.prioridade);
       } else if (medida === "idade" && no.camada === "incidente" && no.quando != null) valor = Math.max(0, agora - no.quando);
       bruto.set(no.id, valor);
     }
-    const escala = escalaCalor([...bruto.values()]);
+    const valores = [...bruto.values()];
+    const escala = escalaCalor(valores);
     const prioridade = medida === "prioridade" && escala.min != null && escala.max !== escala.min;
     for (const no of nos) {
       const valor = bruto.get(no.id);
@@ -147,21 +147,33 @@ function pintar(nos, cor, agora) {
       else if (prioridade) no.cor = corCalor((escala.max - valor) / (escala.max - escala.min));
       else no.cor = escala.cor(valor);
     }
-    return {tipo: "calor", itens: [], de: prioridade ? COR_AMBAR : COR_LINHA, ate: prioridade ? COR_LINHA : COR_AMBAR,
+    const unico = escala.min === escala.max && escala.min != null;
+    const itens = valores.some(valor => !Number.isFinite(valor)) ? [{rotulo: "Sem valor", cor: COR_NEUTRA}] : [];
+    return {tipo: "calor", itens, semValor: itens.length > 0, meio: COR_VERDE,
+      de: unico ? COR_VERDE : prioridade ? COR_AMBAR : COR_LINHA,
+      ate: unico ? COR_VERDE : prioridade ? COR_LINHA : COR_AMBAR,
       min: escala.min, max: escala.max, quenteNoMinimo: prioridade};
   }
-  const valores = [];
+  const valores = new Set();
   for (const no of nos) {
     const valor = cor === no.camada ? no.rotulo : no[cor];
-    if (!valor || valores.includes(valor)) continue;
-    valores.push(valor);
+    if (valor && valor !== VAZIO[cor]) valores.add(valor);
   }
-  const mapa = new Map(valores.map((valor, i) => [valor, PALETA[i % PALETA.length]]));
+  const mapa = new Map([...valores].map((valor, i) => [valor, PALETA[i % PALETA.length]]));
+  let semValor = false;
   for (const no of nos) {
     const valor = cor === no.camada ? no.rotulo : no[cor];
     no.cor = mapa.get(valor) || COR_NEUTRA;
+    if (!mapa.has(valor)) semValor = true;
   }
-  return legendaCategoria(valores.map(valor => ({rotulo: valor, cor: mapa.get(valor)})));
+  const itens = [...valores].map(valor => ({rotulo: valor, cor: mapa.get(valor)}));
+  if (semValor) itens.push({rotulo: VAZIO[cor] || "Sem valor", cor: COR_NEUTRA});
+  return legendaCategoria(itens);
+}
+
+export function colorir(nos, cor, agora) {
+  const coloridos = nos.map(no => ({...no}));
+  return {nos: coloridos, legenda: pintar(coloridos, cor, agora)};
 }
 
 export function projetar(vinculos, mapa = {}) {
@@ -206,6 +218,7 @@ export function projetar(vinculos, mapa = {}) {
       const id = "inc:" + grupo.incidente.id;
       no(id, {camada: "incidente", rotulo: grupo.incidente.numero || "Incidente", abrir: "incidente",
         incidenteId: grupo.incidente.id, quando: grupo.quando, semData: grupo.quando == null,
+        prioridadeCodigo: grupo.incidente.prioridadeCodigo,
         prioridade: rotuloCampo(grupo.incidente, "prioridade"),
         grupo: rotuloCampo(grupo.incidente, "grupo"), estado: rotuloCampo(grupo.incidente, "estado"),
         categoria: rotuloCampo(grupo.incidente, "categoria"), ic: rotuloCampo(grupo.incidente, "ic")});
@@ -224,7 +237,8 @@ export function projetar(vinculos, mapa = {}) {
       if (!vertices.includes(campo)) continue;
       const rotulo = rotuloCampo(grupo.incidente, campo);
       const id = campo + ":" + rotulo;
-      no(id, {camada: campo, rotulo, [campo]: rotulo, prioridade: campo === "prioridade" ? rotulo : ""});
+      no(id, {camada: campo, rotulo, [campo]: rotulo, prioridade: campo === "prioridade" ? rotulo : "",
+        prioridadeCodigo: campo === "prioridade" ? grupo.incidente.prioridadeCodigo : ""});
       presentes.push(id);
       cedo(id, grupo.quando ?? 0);
     }

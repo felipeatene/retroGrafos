@@ -1,5 +1,5 @@
 import {criarGrafoVivo} from "./grafo-vivo.mjs";
-import {CAMADAS, CAMPOS_COR, TIPOS_LINO, projetar, rotuloCampo} from "./projecao.mjs";
+import {CAMADAS, CAMPOS_COR, TIPOS_LINO, colorir, projetar, rotuloCampo} from "./projecao.mjs";
 import {registroURL} from "./lote.mjs";
 import {FORCAS_PADRAO} from "./simulacao.mjs";
 
@@ -61,7 +61,9 @@ function mapa() {
 
 function formatar(valor) {
   if (!Number.isFinite(valor)) return "";
-  if (el("cor").value === "calor:idade") return Math.round(valor / 86400000) + " d";
+  const cor = el("cor").value;
+  if (cor === "calor:prioridade") return "P" + valor;
+  if (cor === "calor:idade") return (valor / 86400000).toLocaleString("pt-BR", {maximumFractionDigits: 1}) + " d";
   return Number.isInteger(valor) ? String(valor) : String(Math.round(valor * 10) / 10);
 }
 
@@ -71,13 +73,19 @@ function pintarLegenda(legenda) {
   if (legenda?.tipo === "calor" && legenda.min != null) {
     const barra = document.createElement("i");
     barra.className = "regua-calor";
+    barra.setAttribute("aria-hidden", "true");
     barra.style.setProperty("--de", legenda.de);
+    barra.style.setProperty("--meio", legenda.meio);
     barra.style.setProperty("--ate", legenda.ate);
-    caixa.append(barra, document.createTextNode(formatar(legenda.min) + " → " + formatar(legenda.max)));
-    return;
+    const intervalo = legenda.min === legenda.max ? formatar(legenda.min)
+      : formatar(legenda.min) + " → " + formatar(legenda.max);
+    caixa.append(barra, document.createTextNode(intervalo));
+  } else if (legenda?.tipo === "calor") {
+    caixa.textContent = "Sem dados para esta escala.";
   }
   for (const item of legenda?.itens || []) {
     const marca = document.createElement("i");
+    marca.setAttribute("aria-hidden", "true");
     marca.style.background = item.cor;
     const nome = document.createElement("span");
     nome.textContent = item.rotulo;
@@ -227,7 +235,12 @@ try { aplicarFisica({...FORCAS_PADRAO, ...JSON.parse(localStorage.getItem(armaze
 catch { aplicarFisica(FORCAS_PADRAO, false); }
 
 for (const input of document.querySelectorAll('input[name="arestas"]')) input.addEventListener("change", () => renderizar());
-el("cor").addEventListener("change", () => renderizar());
+el("cor").addEventListener("change", () => {
+  const cores = colorir(proj.nos, el("cor").value, Date.now());
+  proj = {...proj, ...cores};
+  vivo.recolorir(cores.nos);
+  pintarLegenda(cores.legenda);
+});
 el("ancora").addEventListener("change", () => {
   const camada = el("ancora").value;
   const caixa = camada && document.querySelector(`#vertices input[value="${camada}"]`);

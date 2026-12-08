@@ -112,6 +112,34 @@ test("a ordem temporal coloca chamados sem data na frente", () => {
   assert.equal(tagA.aparecerEm, 0);
 });
 
+test("calor lê o código de prioridade mesmo quando o rótulo é traduzido sem numeração", () => {
+  const comum = tag("ponto", "Bate-Ponto");
+  const dados = [
+    vinculo({id: "a", campos: {prioridade: "Crítica"}, prioridadeCodigo: "1"}, comum),
+    vinculo({id: "b", campos: {prioridade: "Baixa"}, prioridadeCodigo: "4"}, comum),
+    vinculo({id: "c"}, comum),
+  ];
+  const proj = projetar(dados, {vertices: ["incidente"], cor: "calor:prioridade"});
+  assert.deepEqual(proj.nos.map(no => no.cor), [COR_AMBAR, COR_LINHA, COR_NEUTRA]);
+  assert.deepEqual([proj.legenda.min, proj.legenda.max, proj.legenda.semValor], [1, 4, true]);
+  const semDados = projetar(dados.slice(-1), {vertices: ["incidente"], cor: "calor:prioridade"});
+  assert.deepEqual([semDados.legenda.min, semDados.legenda.max, semDados.legenda.semValor], [null, null, true]);
+});
+
+test("calor de volume conta a intensidade dos vínculos que aparecem juntos", () => {
+  const ponto = tag("ponto", "Bate-Ponto");
+  const rede = tag("rede", "Rede");
+  const folha = tag("folha", "Folha");
+  const dados = [
+    vinculo({id: "a"}, ponto), vinculo({id: "a"}, rede),
+    vinculo({id: "b"}, ponto), vinculo({id: "b"}, rede),
+    vinculo({id: "c"}, folha), vinculo({id: "c"}, rede),
+  ];
+  const proj = projetar(dados, {vertices: ["tag"], arestas: "juntos", cor: "calor:volume"});
+  assert.deepEqual([proj.legenda.min, proj.legenda.max], [1, 3]);
+  assert.equal(proj.nos.find(no => no.rotulo === "Rede").cor, COR_AMBAR);
+});
+
 test("o teto de nós avisa e preserva as âncoras", () => {
   const dados = [];
   for (let i = 0; i < LIMITE_NOS; i++) dados.push(vinculo({id: String(i), campos: {grupo: "Núcleo"}}, tag("t" + i, "Tag " + i)));
