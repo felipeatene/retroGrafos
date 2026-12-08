@@ -55,6 +55,22 @@ LinoService.prototype = {
         return '';
     },
 
+    exibicao: function (registro, campo) {
+        var valor = this.valor(registro, campo);
+        if (!valor) return '';
+        var elemento = registro.getElement(campo);
+        if (String(elemento.getED().getInternalType()) !== 'reference') {
+            return String(elemento.getDisplayValue() || '');
+        }
+        var tabela = elemento.getReferenceTable();
+        var referencia = this.registro(tabela, valor);
+        if (!referencia) return '';
+        var classe = typeof referencia.getRecordClassName === 'function' && referencia.getRecordClassName();
+        var coluna = String(gs.getDisplayColumn(classe || tabela) || '');
+        if (!coluna || !this.valor(referencia, coluna)) return '';
+        return String(referencia.getElement(coluna).getDisplayValue() || '');
+    },
+
     acesso: function (request) {
         if (!this.idValido(this.usuario) || gs.getUserName() === 'guest') return 401;
         var esperado = request.getHeader('X-Lino-User');
@@ -197,8 +213,15 @@ LinoService.prototype = {
             return String(elemento.getED().getInternalType()) !== 'reference' || Boolean(servico.contexto(incidente, campo));
         });
         if (!campos.length) return null;
+        var prioridade = this.valor(incidente, 'priority');
         return {id: id, tag: tag, incidente: {id: incidenteId, numero: this.valor(incidente, 'number'),
-            titulo: this.valor(incidente, 'short_description')}, fontes: campos,
+            titulo: this.valor(incidente, 'short_description'),
+            campos: {grupo: this.exibicao(incidente, 'assignment_group'), prioridade: this.exibicao(incidente, 'priority'),
+                estado: this.exibicao(incidente, 'state'), categoria: this.exibicao(incidente, 'category'),
+                ic: this.exibicao(incidente, 'cmdb_ci')},
+            prioridadeCodigo: /^\d+$/.test(prioridade) ? String(prioridade) : '',
+            abertoEm: this.valor(incidente, 'opened_at'),
+            abertoEmExibicao: this.exibicao(incidente, 'opened_at')}, fontes: campos,
             removivel: incidente.canWrite() && vinculo.canDelete()};
     },
 
